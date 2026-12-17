@@ -30,13 +30,122 @@ try {
     exit('Unable to load your account.');
 }
 
-// CONTACT ACTIONS
+// STATUS STORAGE (created automatically if it does not exist)
+try {
+    $conn->exec("CREATE TABLE IF NOT EXISTS statuses (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        user_id BIGINT UNSIGNED NOT NULL,
+        status_type ENUM('text','image','video') NOT NULL DEFAULT 'text',
+        text_content TEXT NULL,
+        media_path VARCHAR(255) NULL,
+        created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        expires_at DATETIME NOT NULL,
+        INDEX idx_status_user_expiry (user_id, expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+} catch (PDOException $e) {
+    error_log('Status table setup: ' . $e->getMessage());
+}
+
+// FORM ACTIONS
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     verify_csrf();
     $action = $_POST['action'] ?? '';
 
     try {
-        if ($action === 'add_contact') {
+        if ($action === 'upload_status') {
+            $statusText = trim($_POST['status_text'] ?? '');
+            $hasFile = isset($_FILES['status_media']) && $_FILES['status_media']['error'] !== UPLOAD_ERR_NO_FILE;
+            $statusType = 'text';
+            $mediaPath = null;
+
+            if (!$hasFile && $statusText === '') {
+                $error = 'Please write something or choose a photo/video.';
+            } elseif (strlen($statusText) > 700) {
+                $error = 'Status text must be 700 characters or less.';
+            } else {
+                if ($hasFile) {
+                    if ($_FILES['status_media']['error'] !== UPLOAD_ERR_OK) {
+                        $error = 'The file could not be uploaded. Please try again.';
+                    } elseif ($_FILES['status_media']['size'] > 16 * 1024 * 1024) {
+                        $error = 'Photo/video size must be 16 MB or less.';
+                    } else {
+                        $tmp = $_FILES['status_media']['tmp_name'];
+                        $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp);
+                        $allowed = [
+                            'image/jpeg' => ['jpg', 'image'],
+                            'image/png' => ['png', 'image'],
+                            'image/webp' => ['webp', 'image'],
+                            'image/gif' => ['gif', 'image'],
+                            'video/mp4' => ['mp4', 'video'],
+                            'video/webm' => ['webm', 'video']
+                        ];
+                        if (!isset($allowed[$mime])) {
+                            $error = 'Only JPG, PNG, WEBP, GIF, MP4 and WEBM files are allowed.';
+                        } elseif (str_starts_with($mime, 'image/') && @getimagesize($tmp) === false) {
+                            $error = 'The selected image is not valid.';
+                        } else {
+                            $statusType = $allowed[$mime][1];
+                            $folder = __DIR__ . '/uploads/statuses';
+                            if (!is_dir($folder) && !mkdir($folder, 0755, true)) {
+                                $error = 'Could not create the status upload folder.';
+                            } else {
+                                $fileName = 'status_' . $userId . '_' . bin2hex(random_bytes(10)) . '.' . $allowed[$mime][0];
+                                $mediaPath = 'uploads/statuses/' . $fileName;
+                                if (!move_uploaded_file($tmp, $folder . '/' . $fileName)) {
+                                    $error = 'Status upload failed. Check folder permissions and try again.';
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if ($error === '') {
+                    $save = $conn->prepare("INSERT INTO statuses (user_id, status_type, text_content, media_path, expires_at)
+                        VALUES (?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 24 HOUR))");
+                    $save->execute([$userId, $statusType, $statusText !== '' ? $statusText : null, $mediaPath]);
+                    redirect('index.php?section=updates&status_uploaded=1');
+                }
+            }
+        } elseif ($action === 'update_profile_picture') {
+            if (!isset($_FILES['profile_picture']) || $_FILES['profile_picture']['error'] !== UPLOAD_ERR_OK) {
+                $error = 'Please choose a picture to upload.';
+            } elseif ($_FILES['profile_picture']['size'] > 3 * 1024 * 1024) {
+                $error = 'Picture size must be 3 MB or less.';
+            } else {
+                $tmpFile = $_FILES['profile_picture']['tmp_name'];
+                $finfo = new finfo(FILEINFO_MIME_TYPE);
+                $mimeType = $finfo->file($tmpFile);
+                $allowedTypes = [
+                    'image/jpeg' => 'jpg',
+                    'image/png' => 'png',
+                    'image/webp' => 'webp'
+                ];
+
+                if (!isset($allowedTypes[$mimeType]) || @getimagesize($tmpFile) === false) {
+                    $error = 'Only JPG, PNG, and WEBP images are allowed.';
+                } else {
+                    $uploadDirectory = __DIR__ . '/uploads/profile_pictures';
+
+                    if (!is_dir($uploadDirectory) && !mkdir($uploadDirectory, 0755, true)) {
+                        $error = 'Unable to create the profile picture folder.';
+                    } else {
+                        $fileName = 'user_' . $userId . '_' . bin2hex(random_bytes(8)) . '.' . $allowedTypes[$mimeType];
+                        $relativePath = 'uploads/profile_pictures/' . $fileName;
+                        $destination = __DIR__ . '/' . $relativePath;
+
+                        if (!move_uploaded_file($tmpFile, $destination)) {
+                            $error = 'Picture upload failed. Please try again.';
+                        } else {
+                            $updatePicture = $conn->prepare(
+                                'UPDATE users SET profile_picture = ? WHERE id = ?'
+                            );
+                            $updatePicture->execute([$relativePath, $userId]);
+                            redirect('index.php?profile_picture_updated=1');
+                        }
+                    }
+                }
+            }
+        } elseif ($action === 'add_contact') {
             $phone = trim($_POST['phone'] ?? '');
             $contactName = trim($_POST['contact_name'] ?? '');
 
@@ -101,14 +210,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = $e->getCode() === '23000'
             ? 'This contact is already saved.'
             : 'Something went wrong. Please try again.';
+    } catch (Throwable $e) {
+        error_log($e->getMessage());
+        $error = 'Something went wrong. Please try again.';
     }
 }
 
+if (isset($_GET['status_uploaded'])) {
+    $success = 'Status uploaded successfully. It will disappear after 24 hours.';
+}
 if (isset($_GET['contact_added'])) {
     $success = 'Contact added successfully.';
 }
 if (isset($_GET['contact_removed'])) {
     $success = 'Contact removed successfully.';
+}
+if (isset($_GET['profile_picture_updated'])) {
+    $success = 'Profile picture updated successfully.';
+    $stmt = $conn->prepare(
+        'SELECT id, phone_number, display_name, profile_picture FROM users WHERE id = ? LIMIT 1'
+    );
+    $stmt->execute([$userId]);
+    $currentUser = $stmt->fetch();
 }
 
 // FETCH CONTACTS
@@ -130,6 +253,44 @@ try {
     );
     $contactsStmt->execute([$userId]);
     $contacts = $contactsStmt->fetchAll();
+
+    // Load every existing private conversation for the Home page chat list.
+    $conversationStmt = $conn->prepare(
+        "SELECT
+            c.id AS chat_id,
+            c.updated_at,
+            u.id AS other_user_id,
+            u.username,
+            u.display_name,
+            u.phone_number,
+            u.profile_picture,
+            ct.contact_name,
+            (
+                SELECT m.message_body
+                FROM messages m
+                WHERE m.chat_id = c.id
+                  AND m.is_deleted = 0
+                ORDER BY m.id DESC
+                LIMIT 1
+            ) AS last_message
+         FROM chats c
+         INNER JOIN chat_members me
+            ON me.chat_id = c.id
+           AND me.user_id = ?
+           AND me.left_at IS NULL
+         INNER JOIN chat_members other_member
+            ON other_member.chat_id = c.id
+           AND other_member.user_id != ?
+           AND other_member.left_at IS NULL
+         INNER JOIN users u ON u.id = other_member.user_id
+         LEFT JOIN contacts ct
+            ON ct.user_id = ?
+           AND ct.contact_user_id = other_member.user_id
+         WHERE c.chat_type = 'private'
+         ORDER BY c.updated_at DESC"
+    );
+    $conversationStmt->execute([$userId, $userId, $userId]);
+    $conversations = $conversationStmt->fetchAll();
 } catch (PDOException $e) {
     error_log($e->getMessage());
     exit('Unable to load contacts.');
@@ -139,6 +300,22 @@ $userName = !empty($currentUser['display_name'])
     ? $currentUser['display_name']
     : $currentUser['phone_number'];
 $userInitial = strtoupper(substr($userName, 0, 1));
+
+// ACTIVE STATUSES: your own status plus statuses from saved contacts
+try {
+    $statusStmt = $conn->prepare("SELECT s.id, s.user_id, s.status_type, s.text_content, s.media_path, s.created_at,
+            COALESCE(NULLIF(u.display_name, ''), u.phone_number) AS status_name, u.profile_picture
+        FROM statuses s
+        INNER JOIN users u ON u.id = s.user_id
+        WHERE s.expires_at > NOW()
+          AND (s.user_id = ? OR s.user_id IN (SELECT contact_user_id FROM contacts WHERE user_id = ?))
+        ORDER BY s.created_at DESC");
+    $statusStmt->execute([$userId, $userId]);
+    $activeStatuses = $statusStmt->fetchAll();
+} catch (PDOException $e) {
+    error_log('Fetch statuses: ' . $e->getMessage());
+    $activeStatuses = [];
+}
 
 ?>
 <!DOCTYPE html>
@@ -153,6 +330,61 @@ $userInitial = strtoupper(substr($userName, 0, 1));
 <link rel="stylesheet" href="assests/css/responsive.css">
 
 <style>
+/* HOME PAGE: persistent chat list + active conversation side by side */
+.home-chat-heading {
+    padding: 12px 16px 8px;
+    color: #00a884;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .5px;
+}
+.home-chat-list {
+    max-height: 42%;
+    min-height: 110px;
+    overflow-y: auto;
+    border-bottom: 1px solid #26343c;
+    flex-shrink: 0;
+}
+.home-chat-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    padding: 11px 13px;
+    border: 0;
+    border-bottom: 1px solid rgba(134,150,160,.12);
+    background: transparent;
+    color: #e9edef;
+    text-align: left;
+    cursor: pointer;
+}
+.home-chat-row:hover,
+.home-chat-row.active { background: #202c33; }
+.home-chat-avatar {
+    width: 45px;
+    height: 45px;
+    flex: 0 0 45px;
+    border-radius: 50%;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #26343c;
+    color: #00a884;
+    font-weight: 700;
+}
+.home-chat-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.home-chat-details { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.home-chat-name { color: #e9edef; font-size: 14px; font-weight: 600; }
+.home-chat-preview { color: #8696a0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#mainPanel { min-width: 0; overflow: hidden; }
+#activeChatFrame { display: none; width: 100%; height: 100%; min-width: 0; min-height: 0; border: 0; background: #0b141a; }
+@media (max-width: 760px) {
+    .home-chat-list { max-height: 40%; }
+    .home-chat-row { gap: 8px; padding: 9px 8px; }
+    .home-chat-avatar { width: 37px; height: 37px; flex-basis: 37px; }
+}
+
 .nav-sidebar { overflow-y: auto; }
 .nav-top { overflow-y: auto; scrollbar-width: none; }
 .nav-top::-webkit-scrollbar { display: none; }
@@ -173,24 +405,26 @@ $userInitial = strtoupper(substr($userName, 0, 1));
     pointer-events: auto !important;
     cursor: pointer !important;
 }
-.nav-bottom .profile {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    overflow: hidden;
-    background: #202c33;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #00a884;
-    font-size: 16px;
-}
-.nav-bottom .profile img,
-.profile-large img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-}
+
+
+.status-upload-card { background:#111b21; border:1px solid #26343c; border-radius:12px; padding:20px; display:flex; flex-direction:column; gap:12px; max-width:680px; }
+.status-upload-card label { color:#e9edef; font-size:14px; font-weight:600; }
+.status-upload-card textarea { width:100%; min-height:90px; resize:vertical; background:#202c33; color:#e9edef; border:1px solid #35434b; border-radius:8px; padding:12px; font:inherit; outline:none; }
+.status-upload-card textarea:focus { border-color:#00a884; }
+.status-upload-card input[type=file] { display:none; }
+.status-selected-file { color:#8696a0; font-size:12px; }
+.status-help { color:#8696a0; font-size:12px; }
+.status-submit { align-self:flex-start; border:0; border-radius:8px; background:#00a884; color:#06251d; padding:11px 20px; font-weight:700; cursor:pointer; }
+.status-submit:hover { background:#06cf9b; }
+.status-list { display:flex; flex-direction:column; gap:12px; }
+.status-entry { display:flex; align-items:flex-start; gap:14px; background:#111b21; border-radius:12px; padding:15px; }
+.status-avatar { width:48px; height:48px; border:2px solid #00a884; border-radius:50%; overflow:hidden; display:flex; align-items:center; justify-content:center; flex-shrink:0; color:#00a884; font-weight:700; }
+.status-avatar img { width:100%; height:100%; object-fit:cover; }
+.status-entry-body { min-width:0; flex:1; color:#e9edef; }
+.status-entry-body strong { display:block; font-size:14px; }
+.status-entry-body small { display:block; color:#8696a0; font-size:11px; margin-top:4px; }
+.status-entry-body p { margin-top:9px; white-space:normal; overflow-wrap:anywhere; }
+.status-media-preview { display:block; max-width:min(100%,360px); max-height:420px; object-fit:contain; border-radius:10px; margin-top:10px; background:#000; }
 
 .section-panel {
     width: 100%;
@@ -225,7 +459,7 @@ $userInitial = strtoupper(substr($userName, 0, 1));
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 35px 20px;
+    padding: 20px;
 }
 .profile-large {
     width: 130px;
@@ -240,8 +474,36 @@ $userInitial = strtoupper(substr($userName, 0, 1));
     font-size: 48px;
     margin-bottom: 20px;
 }
-.profile-name { color: #e9edef; font-size: 22px; margin-bottom: 8px; }
-.profile-phone { color: #8696a0; font-size: 14px; }
+.profile-large img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.profile-upload-form {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin: 5px 0 24px;
+}
+.profile-upload-form input[type=file] {
+    display: none;
+}
+.profile-upload-button {
+    background: #00a884;
+    color: #071b16;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.profile-upload-button:hover { background: #06cf9b; }
+.profile-upload-note {
+    color: #8696a0;
+    font-size: 12px;
+    text-align: center;
+}
 .profile-details {
     background: #111b21;
     border-radius: 12px;
@@ -337,6 +599,34 @@ $userInitial = strtoupper(substr($userName, 0, 1));
     .section-header { padding: 20px; }
     .section-content { padding: 18px; }
 }
+
+/* RESTORE HOME LAYOUT: keep the navigation, chat list and conversation panel visible. */
+html, body { width:100%; height:100%; min-height:100%; margin:0; }
+body { overflow:hidden; background:#0b141a; }
+.app { display:flex; flex-direction:row; align-items:stretch; width:100%; height:100vh; min-width:0; min-height:0; overflow:hidden; background:#0b141a; }
+.app > .nav-sidebar { display:flex; flex:0 0 84px; flex-direction:column; align-items:center; justify-content:space-between; width:84px; min-width:84px; height:100%; min-height:0; background:#202c33; border-right:1px solid #2a3942; z-index:20; }
+.app > #chatSidebar.sidebar { display:flex; flex:0 0 380px; flex-direction:column; width:380px; min-width:300px; max-width:42vw; height:100%; min-height:0; overflow:hidden; background:#111b21; border-right:1px solid #2a3942; }
+#chatSidebar .home-chat-list { flex:0 1 42%; min-height:100px; max-height:42%; overflow-y:auto; }
+#chatSidebar .chat-list { flex:1 1 auto; min-height:0; overflow-y:auto; }
+#mainPanel.chat-area { display:flex; flex:1 1 auto; flex-direction:column; width:0; min-width:0; height:100%; min-height:0; overflow:hidden; position:relative; background:#0b141a; }
+#chatWelcome.welcome { display:flex; flex:1 1 auto; flex-direction:column; align-items:center; justify-content:center; width:100%; min-width:0; min-height:0; padding:32px; text-align:center; background:#0b141a; color:#e9edef; }
+#chatWelcome h2 { color:#e9edef; margin:0 0 12px; }
+#chatWelcome p { color:#8696a0; line-height:1.7; }
+#activeChatFrame { flex:1 1 auto; width:100%; height:100%; min-width:0; min-height:0; border:0; background:#0b141a; }
+#mainPanel > .section-panel { flex:1 1 auto; width:100%; min-width:0; min-height:0; height:100%; overflow-y:auto; background:#0b141a; }
+.nav-sidebar .nav-top, .nav-sidebar .nav-bottom { display:flex; flex-direction:column; align-items:center; gap:14px; width:100%; }
+.nav-sidebar .nav-item { display:flex; align-items:center; justify-content:center; width:56px; height:56px; margin:4px 0; border:0; border-radius:14px; background:transparent; color:#cbd5da; font-size:24px; }
+.nav-sidebar .nav-item.active, .nav-sidebar .nav-item:hover { background:#35454e; color:#fff; }
+@media (max-width:760px) {
+  .app > #chatSidebar.sidebar { flex-basis:310px; width:310px; min-width:260px; }
+  .app > .nav-sidebar { flex-basis:64px; width:64px; min-width:64px; }
+}
+@media (max-width:520px) {
+  .app > #chatSidebar.sidebar { flex-basis:42%; width:42%; min-width:0; }
+  .app > .nav-sidebar { flex-basis:58px; width:58px; min-width:58px; }
+  #chatWelcome.welcome { padding:16px; }
+}
+
 </style>
 </head>
 
@@ -348,10 +638,6 @@ $userInitial = strtoupper(substr($userName, 0, 1));
             <button type="button" class="nav-item active" data-section="chats" title="Chats">💬</button>
             <button type="button" class="nav-item" data-section="updates" title="Updates">◉</button>
             <button type="button" class="nav-item" data-section="calls" title="Calls">☎</button>
-            <button type="button" class="nav-item" data-section="channels" title="Channels">◈</button>
-            <button type="button" class="nav-item" data-section="communities" title="Communities">👥</button>
-            <button type="button" class="nav-item" data-section="meta" title="Meta AI">✦</button>
-            <button type="button" class="nav-item" data-section="gallery" title="Gallery">▧</button>
         </div>
 
         <div class="nav-bottom">
@@ -362,12 +648,6 @@ $userInitial = strtoupper(substr($userName, 0, 1));
     <div class="sidebar" id="chatSidebar">
         <div class="header">
             <h2>Chats</h2>
-            <div class="account-menu">
-                <form action="auth/logout.php" method="POST">
-                    <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                    <button class="logout-btn" type="submit">Logout</button>
-                </form>
-            </div>
         </div>
 
         <?php if ($error): ?>
@@ -377,20 +657,45 @@ $userInitial = strtoupper(substr($userName, 0, 1));
             <div class="notice success"><?= e($success) ?></div>
         <?php endif; ?>
 
-        <div class="add-contact">
-            <h3>+ Add New Contact</h3>
-            <form method="POST" action="index.php">
-                <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                <input type="hidden" name="action" value="add_contact">
-                <input type="tel" name="phone" placeholder="Phone number e.g. +923001234567" required>
-                <input type="text" name="contact_name" placeholder="Contact name (optional)" maxlength="100">
-                <button type="submit">Add Contact</button>
-            </form>
+        <div class="search">
+            <input type="text" id="searchContact" placeholder="Search chats and contacts...">
         </div>
 
-        <div class="search">
-            <input type="text" id="searchContact" placeholder="Search contacts...">
+        <div class="home-chat-heading">CHATS (<?= count($conversations) ?>)</div>
+        <div class="home-chat-list" id="homeChatList">
+            <?php if (empty($conversations)): ?>
+                <div class="empty" style="padding:16px;color:#8696a0;">No chats yet. Open a contact below to start a conversation.</div>
+            <?php else: ?>
+                <?php foreach ($conversations as $conversation): ?>
+                    <?php
+                    $conversationName = !empty($conversation['contact_name'])
+                        ? $conversation['contact_name']
+                        : (!empty($conversation['display_name'])
+                            ? $conversation['display_name']
+                            : (!empty($conversation['username']) ? $conversation['username'] : $conversation['phone_number']));
+                    $conversationPreview = $conversation['last_message'] ?? 'No messages yet';
+                    $conversationPicture = $conversation['profile_picture'] ?? '';
+                    ?>
+                    <button type="button" class="home-chat-row"
+                        data-chat-id="<?= (int) $conversation['chat_id'] ?>"
+                        data-name="<?= e(strtolower($conversationName)) ?>"
+                        data-phone="<?= e($conversation['phone_number']) ?>">
+                        <span class="home-chat-avatar">
+                            <?php if ($conversationPicture): ?>
+                                <img src="<?= e($conversationPicture) ?>" alt="">
+                            <?php else: ?>
+                                <?= e(strtoupper(substr($conversationName, 0, 1))) ?>
+                            <?php endif; ?>
+                        </span>
+                        <span class="home-chat-details">
+                            <span class="home-chat-name"><?= e($conversationName) ?></span>
+                            <span class="home-chat-preview"><?= e($conversationPreview ?: 'No messages yet') ?></span>
+                        </span>
+                    </button>
+                <?php endforeach; ?>
+            <?php endif; ?>
         </div>
+
         <div class="contact-heading">MY CONTACTS (<?= count($contacts) ?>)</div>
 
         <div class="chat-list" id="contactList">
@@ -445,26 +750,47 @@ $userInitial = strtoupper(substr($userName, 0, 1));
         <div class="welcome" id="chatWelcome">
             <h2>WhatsApp Clone</h2>
             <p>
-                Your contacts will appear on the left side.<br>
-                Add a registered phone number to start building your contact list.
-                <br><br>
-                Select a contact to start chatting.
+                All your conversations are listed on the left.<br>
+                Select any chat to open it here without leaving the Home page.
             </p>
         </div>
+        <iframe id="activeChatFrame" title="Active conversation" allow="camera; microphone; autoplay"></iframe>
 
         <div class="section-panel" id="updatesPanel" style="display:none;">
             <div class="section-header"><h2>Updates</h2><span>◉</span></div>
             <div class="section-content">
+                <?php if ($error): ?><div class="notice error"><?= e($error) ?></div><?php endif; ?>
+                <?php if ($success): ?><div class="notice success"><?= e($success) ?></div><?php endif; ?>
                 <h3 style="margin-bottom:18px;">Status</h3>
-                <div style="display:flex;align-items:center;gap:15px;padding:16px;background:#202c33;border-radius:12px;">
-                    <div style="width:55px;height:55px;border:2px dashed #00a884;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:25px;color:#00a884;">+</div>
-                    <div>
-                        <h4>My Status</h4>
-                        <p style="color:#8696a0;font-size:12px;margin-top:5px;">Share a photo or text update</p>
+                <form class="status-upload-card" method="POST" action="index.php?section=updates" enctype="multipart/form-data">
+                    <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                    <input type="hidden" name="action" value="upload_status">
+                    <label for="statusText">Write a status</label>
+                    <textarea id="statusText" name="status_text" maxlength="700" placeholder="What's on your mind?"></textarea>
+                    <input id="statusMedia" type="file" name="status_media" accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm">
+                    <span class="status-selected-file" id="statusSelectedFile">No file selected</span>
+                    <small class="status-help">JPG, PNG, WEBP, GIF, MP4 or WEBM · Maximum 16 MB · Expires in 24 hours</small>
+                    <button type="button" class="status-submit" id="shareStatusButton">＋ Select a file / Share Status</button>
+                </form>
+
+                <h3 style="color:#8696a0;font-size:13px;margin:28px 0 15px;">RECENT UPDATES</h3>
+                <?php if (empty($activeStatuses)): ?>
+                    <div class="section-empty"><h3>No updates yet</h3><p>Your status and your contacts' status updates will appear here.</p></div>
+                <?php else: ?>
+                    <div class="status-list">
+                    <?php foreach ($activeStatuses as $status): ?>
+                        <div class="status-entry">
+                            <div class="status-avatar"><?php if (!empty($status['profile_picture'])): ?><img src="<?= e($status['profile_picture']) ?>" alt=""><?php else: ?><?= e(strtoupper(substr($status['status_name'], 0, 1))) ?><?php endif; ?></div>
+                            <div class="status-entry-body">
+                                <strong><?= e((int)$status['user_id'] === $userId ? 'My Status' : $status['status_name']) ?></strong>
+                                <small><?= e(date('M j, g:i A', strtotime($status['created_at']))) ?></small>
+                                <?php if (!empty($status['text_content'])): ?><p><?= nl2br(e($status['text_content'])) ?></p><?php endif; ?>
+                                <?php if (!empty($status['media_path']) && $status['status_type'] === 'image'): ?><img class="status-media-preview" src="<?= e($status['media_path']) ?>" alt="Status photo"><?php elseif (!empty($status['media_path']) && $status['status_type'] === 'video'): ?><video class="status-media-preview" controls preload="metadata"><source src="<?= e($status['media_path']) ?>"></video><?php endif; ?>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
                     </div>
-                </div>
-                <h3 style="color:#8696a0;font-size:13px;margin:25px 0 15px;">RECENT UPDATES</h3>
-                <div class="section-empty"><h3>No updates yet</h3><p>Your contacts' status updates will appear here.</p></div>
+                <?php endif; ?>
             </div>
         </div>
 
@@ -480,50 +806,6 @@ $userInitial = strtoupper(substr($userName, 0, 1));
             </div>
         </div>
 
-        <div class="section-panel" id="channelsPanel" style="display:none;">
-            <div class="section-header"><h2>Channels</h2><span>◈</span></div>
-            <div class="section-content">
-                <div class="section-empty">
-                    <h3>Stay updated with channels</h3>
-                    <p>Follow channels to receive updates from people and organizations.</p>
-                    <p style="margin-top:12px;">Channel functionality is not connected yet.</p>
-                </div>
-            </div>
-        </div>
-
-        <div class="section-panel" id="communitiesPanel" style="display:none;">
-            <div class="section-header"><h2>Communities</h2><span>👥</span></div>
-            <div class="section-content">
-                <div class="section-empty">
-                    <h3>Bring groups together</h3>
-                    <p>Communities help organize related groups.</p>
-                    <p style="margin-top:12px;">Community functionality is not connected yet.</p>
-                </div>
-            </div>
-        </div>
-
-        <div class="section-panel" id="metaPanel" style="display:none;">
-            <div class="section-header"><h2>Meta AI</h2><span style="color:#00a884;">✦</span></div>
-            <div class="section-content">
-                <div class="section-empty">
-                    <h3 style="color:#00a884;">✦ Meta AI</h3>
-                    <p>Your AI assistant section.</p>
-                    <p style="margin-top:12px;">AI functionality is not connected yet.</p>
-                </div>
-            </div>
-        </div>
-
-        <div class="section-panel" id="galleryPanel" style="display:none;">
-            <div class="section-header"><h2>Gallery</h2><span>▧</span></div>
-            <div class="section-content">
-                <div class="section-empty">
-                    <h3>Your media gallery</h3>
-                    <p>Photos and videos shared in chats will appear here.</p>
-                    <p style="margin-top:12px;">Gallery functionality is not connected yet.</p>
-                </div>
-            </div>
-        </div>
-
         <!-- SETTINGS AND ITS INNER PAGES -->
         <div class="section-panel" id="settingsPanel" style="display:none;">
             <div class="section-header">
@@ -532,6 +814,11 @@ $userInitial = strtoupper(substr($userName, 0, 1));
             </div>
             <div class="section-content">
                 <div id="settingsList">
+                    <button type="button" class="settings-item" data-setting="add-contact">
+                        <div class="settings-icon">➕</div>
+                        <div><h3>Add New Contact</h3><p>Add someone using their registered phone number</p></div>
+                        <span class="settings-arrow">›</span>
+                    </button>
                     <button type="button" class="settings-item" data-setting="account">
                         <div class="settings-icon">👤</div><div><h3>Account</h3><p>Manage your account information</p></div><span class="settings-arrow">›</span>
                     </button>
@@ -580,13 +867,31 @@ const searchInput = document.getElementById('searchContact');
 if (searchInput) {
     searchInput.addEventListener('input', function () {
         const search = this.value.toLowerCase().trim();
-        document.querySelectorAll('.chat-item').forEach(function (item) {
+        document.querySelectorAll('.chat-item, .home-chat-row').forEach(function (item) {
             const name = item.dataset.name || '';
             const phone = item.dataset.phone || '';
             item.style.display = name.includes(search) || phone.includes(search) ? 'flex' : 'none';
         });
     });
 }
+
+// Open the selected conversation in the Home page's right panel.
+const activeChatFrame = document.getElementById('activeChatFrame');
+const chatWelcome = document.getElementById('chatWelcome');
+document.querySelectorAll('.home-chat-row').forEach(function(row) {
+    row.addEventListener('click', function() {
+        const chatId = this.dataset.chatId;
+        if (!chatId || !activeChatFrame) return;
+        document.querySelectorAll('.home-chat-row').forEach(function(item) {
+            item.classList.remove('active');
+        });
+        this.classList.add('active');
+        activeChatFrame.src = 'chats/chat.php?chat_id=' + encodeURIComponent(chatId) + '&embed=1';
+        activeChatFrame.style.display = 'block';
+        if (chatWelcome) chatWelcome.style.display = 'none';
+        window.showSection('chats');
+    });
+});
 
 // MAIN SECTION NAVIGATION
 const sidebar = document.getElementById('chatSidebar');
@@ -596,10 +901,6 @@ const sections = {
     chats: document.getElementById('chatWelcome'),
     updates: document.getElementById('updatesPanel'),
     calls: document.getElementById('callsPanel'),
-    channels: document.getElementById('channelsPanel'),
-    communities: document.getElementById('communitiesPanel'),
-    meta: document.getElementById('metaPanel'),
-    gallery: document.getElementById('galleryPanel'),
     settings: document.getElementById('settingsPanel')
 };
 
@@ -617,9 +918,15 @@ window.showSection = function(section) {
     if (sidebar) sidebar.style.display = section === 'chats' ? 'flex' : 'none';
     if (mainPanel) mainPanel.style.display = 'flex';
 
-    sections[section].style.display = 'flex';
+    if (section === 'chats') {
+        const hasActiveChat = !!(activeChatFrame && activeChatFrame.getAttribute('src'));
+        if (sections.chats) sections.chats.style.display = hasActiveChat ? 'none' : 'flex';
+        if (activeChatFrame) activeChatFrame.style.display = hasActiveChat ? 'block' : 'none';
+    } else {
+        sections[section].style.display = 'flex';
+        if (activeChatFrame) activeChatFrame.style.display = 'none';
+    }
 
-    // Reset Settings to its main list whenever Settings is opened
     if (section === 'settings') {
         const list = document.getElementById('settingsList');
         const detail = document.getElementById('settingsDetail');
@@ -637,8 +944,21 @@ document.querySelectorAll('.nav-item[data-section]').forEach(function(button) {
     });
 });
 
+const homeParams = new URLSearchParams(window.location.search);
+if (homeParams.get('section') === 'updates') {
+    window.showSection('updates');
+}
+if (homeParams.get('chat_id')) {
+    const initialChat = document.querySelector('.home-chat-row[data-chat-id="' + homeParams.get('chat_id') + '"]');
+    if (initialChat) initialChat.click();
+}
+
 // SETTINGS INNER PAGES
 const settingsPages = {
+    'add-contact': {
+        title: 'Add New Contact',
+        description: 'Enter the registered phone number of the person you want to add.'
+    },
     account: {
         title: 'Account',
         description: 'Manage your WhatsApp Clone account.',
@@ -719,7 +1039,8 @@ const settingsBack = document.getElementById('settingsBack');
 
 document.querySelectorAll('[data-setting]').forEach(function(button) {
     button.addEventListener('click', function() {
-        const page = settingsPages[this.dataset.setting];
+        const settingKey = this.dataset.setting;
+        const page = settingsPages[settingKey];
         if (!page) return;
 
         settingsList.style.display = 'none';
@@ -727,10 +1048,60 @@ document.querySelectorAll('[data-setting]').forEach(function(button) {
         settingsHeading.textContent = page.title;
 
         let content = '<h2>' + page.title + '</h2><p>' + page.description + '</p>';
+
+        if (settingKey === 'add-contact') {
+            content += `
+                <div class="add-contact settings-add-contact">
+                    <form method="POST" action="index.php">
+                        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                        <input type="hidden" name="action" value="add_contact">
+                        <input type="tel" name="phone" placeholder="Phone number e.g. +923001234567" required>
+                        <input type="text" name="contact_name" placeholder="Contact name (optional)" maxlength="100">
+                        <button type="submit">Add Contact</button>
+                    </form>
+                </div>`;
+        }
+
         if (page.photo) {
             content += '<div class="profile-card"><div class="profile-large">' + page.photo + '</div></div>';
         }
+
+        if (settingKey === 'profile') {
+            content += `
+                <form class="profile-upload-form" action="index.php" method="POST" enctype="multipart/form-data">
+                    <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                    <input type="hidden" name="action" value="update_profile_picture">
+                    <input
+                        type="file"
+                        id="profilePictureInput"
+                        name="profile_picture"
+                        accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                        required
+                    >
+                    <button type="button" class="profile-upload-button" id="changeProfilePicture">
+                        Change Profile Picture
+                    </button>
+                    <span class="profile-upload-note">JPG, PNG or WEBP · Maximum 3 MB</span>
+                </form>`;
+        }
+
         settingsDetailContent.innerHTML = content;
+
+        // Open the file chooser only after the user clicks Change Profile Picture.
+        if (settingKey === 'profile') {
+            const changeButton = document.getElementById('changeProfilePicture');
+            const pictureInput = document.getElementById('profilePictureInput');
+
+            changeButton.addEventListener('click', function() {
+                pictureInput.click();
+            });
+
+            pictureInput.addEventListener('change', function() {
+                if (this.files && this.files.length > 0) {
+                    this.form.submit();
+                }
+            });
+        }
 
         page.items.forEach(function(item) {
             const row = document.createElement('div');
@@ -756,6 +1127,40 @@ if (settingsBack) {
         settingsHeading.textContent = 'Settings';
     });
 }
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const statusMedia = document.getElementById('statusMedia');
+    const selectedFile = document.getElementById('statusSelectedFile');
+    const shareButton = document.getElementById('shareStatusButton');
+    const statusForm = statusMedia ? statusMedia.closest('form') : null;
+    const statusText = document.getElementById('statusText');
+
+    if (statusMedia && selectedFile && shareButton && statusForm) {
+        // One combined button: choose a file, then the status uploads automatically.
+        shareButton.addEventListener('click', function () {
+            if (statusMedia.files && statusMedia.files.length) {
+                statusForm.requestSubmit();
+            } else if (statusText && statusText.value.trim() !== '') {
+                // Text-only status can also be shared using the same button.
+                statusForm.requestSubmit();
+            } else {
+                statusMedia.click();
+            }
+        });
+
+        statusMedia.addEventListener('change', function () {
+            if (this.files && this.files.length) {
+                selectedFile.textContent = this.files[0].name;
+                shareButton.textContent = 'Share Status';
+                statusForm.requestSubmit();
+            } else {
+                selectedFile.textContent = 'No file selected';
+                shareButton.textContent = '＋ Select a file / Share Status';
+            }
+        });
+    }
+});
 </script>
 </body>
 </html>
