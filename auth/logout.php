@@ -1,24 +1,17 @@
-
 <?php
-
 require_once __DIR__ . '/../config/database.php';
 
-// Logout only through POST request.
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    redirect('login.php');
+// Ensure session is started before destroying it
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
 }
 
-// Verify CSRF token.
-verify_csrf();
-
-// Clear session data.
+// Clear all session variables
 $_SESSION = [];
 
-// Delete session cookie.
+// Delete the session cookie from browser
 if (ini_get('session.use_cookies')) {
-
     $params = session_get_cookie_params();
-
     setcookie(
         session_name(),
         '',
@@ -30,8 +23,9 @@ if (ini_get('session.use_cookies')) {
     );
 }
 
-// Destroy session.
+// Destroy the session completely
 session_destroy();
 
-// Return to login page.
-redirect('/auth/login.php');
+// Redirect directly to login page
+header('Location: /auth/login.php');
+exit;
