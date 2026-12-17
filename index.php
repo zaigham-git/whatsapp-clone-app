@@ -119,25 +119,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!isset($allowedTypes[$mimeType]) || @getimagesize($tmpFile) === false) {
                     $error = 'Only JPG, PNG, and WEBP images are allowed.';
-                } else {
-                    $uploadDirectory = __DIR__ . '/uploads/profile_pictures';
-
-                    if (!is_dir($uploadDirectory) && !mkdir($uploadDirectory, 0755, true)) {
-                        $error = 'Unable to create the profile picture folder.';
+                } } else {
+                    $rawData = file_get_contents($tmpFile);
+                    if ($rawData === false) {
+                        $error = 'Unable to read the selected profile photo.';
                     } else {
-                        $fileName = 'user_' . $userId . '_' . bin2hex(random_bytes(8)) . '.' . $allowedTypes[$mimeType];
-                        $relativePath = 'uploads/profile_pictures/' . $fileName;
-                        $destination = __DIR__ . '/' . $relativePath;
-
-                        if (!move_uploaded_file($tmpFile, $destination)) {
-                            $error = 'Picture upload failed. Please try again.';
-                        } else {
-                            $updatePicture = $conn->prepare(
-                                'UPDATE users SET profile_picture = ? WHERE id = ?'
-                            );
-                            $updatePicture->execute([$relativePath, $userId]);
-                            redirect('index.php?profile_picture_updated=1');
-                        }
+                        $relativePath = 'data:' . $mimeType . ';base64,' . base64_encode($rawData);
+                        $updatePicture = $conn->prepare(
+                            'UPDATE users SET profile_picture = ? WHERE id = ?'
+                        );
+                        $updatePicture->execute([$relativePath, $userId]);
+                        redirect('index.php?profile_picture_updated=1');
                     }
                 }
             }
