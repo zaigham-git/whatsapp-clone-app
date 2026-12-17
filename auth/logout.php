@@ -1,31 +1,22 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
 
-// Ensure session is started before destroying it
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-// Clear all session variables
 $_SESSION = [];
 
-// Delete the session cookie from browser
-if (ini_get('session.use_cookies')) {
-    $params = session_get_cookie_params();
-    setcookie(
-        session_name(),
-        '',
-        time() - 42000,
-        $params['path'],
-        $params['domain'],
-        $params['secure'],
-        $params['httponly']
-    );
+// Delete ALL cookies set by this app (auth_*, csrf_*, PHPSESSID, etc.)
+if (!empty($_COOKIE)) {
+    foreach ($_COOKIE as $name => $value) {
+        setcookie($name, '', time() - 42000, '/');
+        setcookie($name, '', time() - 42000, '/', '', true, true);
+        setcookie($name, '', time() - 42000, '/', '', false, true);
+    }
 }
 
-// Destroy the session completely
 session_destroy();
 
-// Redirect directly to login page
-header('Location: /auth/login.php');
+header('Location: /auth/login.php', true, 302);
 exit;
