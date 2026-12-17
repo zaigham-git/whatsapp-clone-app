@@ -112,7 +112,7 @@ try {
 
     $conn->commit();
 
-    redirect('chat.php?chat_id=' . $chatId);
+    redirect('/chats/chat.php?chat_id=' . $chatId);
 
 } catch (Throwable $e) {
     if ($conn->inTransaction()) {
