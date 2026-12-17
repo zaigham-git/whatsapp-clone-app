@@ -6,8 +6,8 @@
   },
   "routes": [
     {
-      "src": "/(.*\\.php)",
-      "dest": "/api/$1"
+      "src": "/(assets|assests|uploads)/(.*)",
+      "dest": "/$1/$2"
     },
     {
       "src": "/(.*)",
