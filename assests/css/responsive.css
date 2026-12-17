@@ -2,8 +2,7 @@
    Parent/home page stylesheet
 ===================================== */
 
-@medi
-a (max-width: 900px) {
+@media (max-width: 900px) {
     .sidebar {
         width: 300px;
         max-width: 42%;
