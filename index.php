@@ -85,15 +85,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             $error = 'The selected image is not valid.';
                         } else {
                             $statusType = $allowed[$mime][1];
-                            $folder = __DIR__ . '/uploads/statuses';
-                            if (!is_dir($folder) && !mkdir($folder, 0755, true)) {
-                                $error = 'Could not create the status upload folder.';
+                            $rawData = file_get_contents($tmp);
+                            if ($rawData === false) {
+                                $error = 'Unable to read the selected status file.';
                             } else {
-                                $fileName = 'status_' . $userId . '_' . bin2hex(random_bytes(10)) . '.' . $allowed[$mime][0];
-                                $mediaPath = 'uploads/statuses/' . $fileName;
-                                if (!move_uploaded_file($tmp, $folder . '/' . $fileName)) {
-                                    $error = 'Status upload failed. Check folder permissions and try again.';
-                                }
+                                $mediaPath = 'data:' . $mime . ';base64,' . base64_encode($rawData);
                             }
                         }
                     }
