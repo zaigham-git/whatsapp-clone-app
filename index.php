@@ -343,11 +343,11 @@ try {
     letter-spacing: .5px;
 }
 .home-chat-list {
-    max-height: 42%;
-    min-height: 110px;
+    flex: 1 1 auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
     overflow-y: auto;
-    border-bottom: 1px solid #26343c;
-    flex-shrink: 0;
+    border-bottom: none;
 }
 .home-chat-row {
     display: flex;
@@ -700,56 +700,7 @@ body { overflow:hidden; background:#0b141a; }
             <?php endif; ?>
         </div>
 
-        <div class="contact-heading">MY CONTACTS (<?= count($contacts) ?>)</div>
-
-        <div class="chat-list" id="contactList">
-            <?php if (empty($contacts)): ?>
-                <div class="empty">
-                    You haven't saved any contacts yet.
-                    <br><br>
-                    Add a registered phone number to get started.
-                </div>
-            <?php else: ?>
-                <?php foreach ($contacts as $contact): ?>
-                    <?php
-                    $name = !empty($contact['contact_name'])
-                        ? $contact['contact_name']
-                        : (!empty($contact['display_name']) ? $contact['display_name'] : $contact['phone_number']);
-                    $initial = strtoupper(substr($name, 0, 1));
-                    ?>
-                    <div class="chat-item"
-                        data-name="<?= e(strtolower($name)) ?>"
-                        data-phone="<?= e($contact['phone_number']) ?>">
-                        <?php $existingChatId = $chatIdByUser[(int) $contact['user_id']] ?? 0; ?>
-<form method="POST" action="chats/open_chat.php" class="open-chat-form"
-      data-chat-id="<?= $existingChatId ?>">
-                            <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                            <input type="hidden" name="contact_user_id" value="<?= (int) $contact['user_id'] ?>">
-                            <button type="submit" class="open-chat-btn">
-                                <div class="avatar">
-                                    <?php if (!empty($contact['profile_picture'])): ?>
-                                        <img src="<?= e($contact['profile_picture']) ?>" alt="">
-                                    <?php else: ?>
-                                        <?= e($initial) ?>
-                                    <?php endif; ?>
-                                </div>
-                                <div class="chat-info">
-                                    <h4><?= e($name) ?></h4>
-                                    <p><?= e($contact['phone_number']) ?></p>
-                                </div>
-                            </button>
-                        </form>
-                        <form method="POST" action="index.php" class="remove-form"
-                            onsubmit="return confirm('Remove this contact?');">
-                            <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                            <input type="hidden" name="action" value="remove_contact">
-                            <input type="hidden" name="contact_id" value="<?= (int) $contact['contact_id'] ?>">
-                            <button class="remove-btn" type="submit">Remove</button>
-                        </form>
-                    </div>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </div>
+       
     </div>
 
     <div class="chat-area" id="mainPanel">
