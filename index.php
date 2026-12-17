@@ -760,7 +760,7 @@ body { overflow:hidden; background:#0b141a; }
             </span>
         </button>
     </form>
-<?php endforeach; ?>?>
+
                         </span>
                         <span class="home-chat-details">
                             <span class="home-chat-name"><?= e($conversationName) ?></span>
