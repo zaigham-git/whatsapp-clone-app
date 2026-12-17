@@ -24,7 +24,7 @@ try {
     die("Database connection failed (Host: $host): " . $e->getMessage());
 }
 
-// Helper: Safe Redirect
+// Helper: Safe Redirect (relative path ko absolute bana deta hai)
 if (!function_exists('redirect')) {
     function redirect($url) {
         if (!preg_match('/^https?:\/\//i', $url) && strpos($url, '/') !== 0) {
@@ -42,8 +42,7 @@ if (!function_exists('e')) {
     }
 }
 
-// Helper: Generate CSRF Token
-// Helper: Generate CSRF Token (Vercel Serverless Safe - uses Cookie + Session)
+// Helper: Generate CSRF Token (Vercel Serverless Safe - Cookie based)
 if (!function_exists('csrf_token')) {
     function csrf_token() {
         if (empty($_COOKIE['csrf_token'])) {
