@@ -761,18 +761,7 @@ body { overflow:hidden; background:#0b141a; }
         </button>
     </form>
 
-                        </span>
-                        <span class="home-chat-details">
-                            <span class="home-chat-name"><?= e($conversationName) ?></span>
-                            <span class="home-chat-preview"><?= e($conversationPreview ?: 'No messages yet') ?></span>
-                        </span>
-                    </button>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </div>
-
-       
-    </div>
+                       
 
     <div class="chat-area" id="mainPanel">
         <div class="welcome" id="chatWelcome">
