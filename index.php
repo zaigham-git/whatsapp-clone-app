@@ -793,16 +793,17 @@ body { overflow:hidden; background:#0b141a; }
                     <button type="button" class="settings-item" data-setting="help">
                         <div class="settings-icon">❔</div><div><h3>Help</h3><p>Help center and contact support</p></div><span class="settings-arrow">›</span>
                     </button>
-                    <div class="settings-item logout-setting">
-                        <div class="settings-icon">↪</div>
-                        <div>
-                            <form action="auth/logout.php" method="POST">
-                                <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
-                                <button type="submit">Logout</button>
-                            </form>
-                            <p>Log out of your account</p>
-                        </div>
-                    </div>
+                    <form action="auth/logout.php" method="POST" style="margin:0;">
+    <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+    <button type="submit" class="settings-item logout-setting">
+        <div class="settings-icon">↪</div>
+        <div>
+            <h3 style="color:#f15c6d;margin:0;">Logout</h3>
+            <p style="margin:0;">Log out of your account</p>
+        </div>
+        <span class="settings-arrow">›</span>
+    </button>
+</form>
                 </div>
 
                 <div id="settingsDetail" style="display:none;">
