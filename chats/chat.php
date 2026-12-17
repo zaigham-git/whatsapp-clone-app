@@ -6,6 +6,7 @@ if (empty($_SESSION['user_id'])) {
 }
 
 $currentUserId = (int) $_SESSION['user_id'];
+$isEmbedded = (($_GET['embed'] ?? '') === '1');
 
 function chatEscape($value): string
 {
@@ -32,6 +33,11 @@ $isAjaxMessages = (
     ($_GET['ajax'] ?? '') === 'messages'
 );
 
+$isAjaxMarkRead = (
+    $_SERVER['REQUEST_METHOD'] === 'GET' &&
+    ($_GET['ajax'] ?? '') === 'mark_read'
+);
+
 $isAjaxSend = (
     $_SERVER['REQUEST_METHOD'] === 'POST' &&
     isset($_POST['send_message'])
@@ -40,7 +46,7 @@ $isAjaxSend = (
 $chatId = isset($_GET['chat_id']) ? (int) $_GET['chat_id'] : 0;
 
 if ($chatId <= 0) {
-    if ($isAjaxMessages || $isAjaxSend) {
+    if ($isAjaxMessages || $isAjaxSend || $isAjaxMarkRead) {
         chatJsonResponse([
             'success' => false,
             'message' => 'Invalid chat ID.'
@@ -103,7 +109,7 @@ try {
     $activeChat = $stmt->fetch();
 
     if (!$activeChat) {
-        if ($isAjaxMessages || $isAjaxSend) {
+        if ($isAjaxMessages || $isAjaxSend || $isAjaxMarkRead) {
             chatJsonResponse([
                 'success' => false,
                 'message' => 'Chat not found or access denied.'
@@ -122,7 +128,55 @@ try {
             ? $activeChat['display_name']
             : $activeChat['username']);
 
+    /*
+    |--------------------------------------------------------------------------
+    | MARK INCOMING MESSAGES AS READ
+    |--------------------------------------------------------------------------
+    */
+
+    if ($isAjaxMarkRead) {
+
+        $stmt = $conn->prepare(
+            "UPDATE messages
+             SET status = 'read'
+             WHERE chat_id = ?
+               AND sender_id != ?
+               AND status != 'read'
+               AND is_deleted = 0"
+        );
+
+        $stmt->execute([
+            $chatId,
+            $currentUserId
+        ]);
+
+        chatJsonResponse([
+            'success' => true
+        ]);
+    }
+
+    /*
+    |--------------------------------------------------------------------------
+    | FETCH NEW MESSAGES + UPDATE DELIVERY STATUS
+    |--------------------------------------------------------------------------
+    */
+
     if ($isAjaxMessages) {
+
+        // Incoming messages become delivered when this chat is checked.
+        $stmt = $conn->prepare(
+            "UPDATE messages
+             SET status = 'delivered'
+             WHERE chat_id = ?
+               AND sender_id != ?
+               AND status = 'sent'
+               AND is_deleted = 0"
+        );
+
+        $stmt->execute([
+            $chatId,
+            $currentUserId
+        ]);
 
         $afterId = max(0, (int) ($_GET['after_id'] ?? 0));
 
@@ -133,7 +187,8 @@ try {
                 m.message_type,
                 m.message_body,
                 m.created_at,
-                m.is_edited
+                m.is_edited,
+                m.status
              FROM messages m
              WHERE m.chat_id = ?
                AND m.id > ?
@@ -142,7 +197,10 @@ try {
              LIMIT 100"
         );
 
-        $stmt->execute([$chatId, $afterId]);
+        $stmt->execute([
+            $chatId,
+            $afterId
+        ]);
 
         $newMessages = [];
 
@@ -156,15 +214,39 @@ try {
                     'h:i A',
                     strtotime($message['created_at'])
                 ),
-                'is_edited' => (bool) $message['is_edited']
+                'is_edited' => (bool) $message['is_edited'],
+                'status' => $message['status'] ?: 'sent'
             ];
         }
 
+        // Return current user's message statuses so their ticks update.
+        $statusStmt = $conn->prepare(
+            "SELECT id, status
+             FROM messages
+             WHERE chat_id = ?
+               AND sender_id = ?
+               AND is_deleted = 0"
+        );
+
+        $statusStmt->execute([
+            $chatId,
+            $currentUserId
+        ]);
+
+        $ownStatuses = $statusStmt->fetchAll(PDO::FETCH_ASSOC);
+
         chatJsonResponse([
             'success' => true,
-            'messages' => $newMessages
+            'messages' => $newMessages,
+            'own_statuses' => $ownStatuses
         ]);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | SEND TEXT MESSAGE
+    |--------------------------------------------------------------------------
+    */
 
     if ($isAjaxSend) {
 
@@ -253,7 +335,8 @@ try {
                     'message_type' => 'text',
                     'body' => $messageBody,
                     'time' => date('h:i A', strtotime($createdAt)),
-                    'is_edited' => false
+                    'is_edited' => false,
+                    'status' => 'sent'
                 ]
             ]);
 
@@ -272,6 +355,12 @@ try {
         }
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | LOAD INITIAL MESSAGES
+    |--------------------------------------------------------------------------
+    */
+
     $stmt = $conn->prepare(
         "SELECT
             m.id,
@@ -280,7 +369,8 @@ try {
             m.message_body,
             m.created_at,
             m.is_edited,
-            m.is_deleted
+            m.is_deleted,
+            m.status
          FROM messages m
          WHERE m.chat_id = ?
          ORDER BY m.id ASC"
@@ -288,6 +378,12 @@ try {
 
     $stmt->execute([$chatId]);
     $messages = $stmt->fetchAll();
+
+    /*
+    |--------------------------------------------------------------------------
+    | LOAD CONVERSATIONS
+    |--------------------------------------------------------------------------
+    */
 
     $stmt = $conn->prepare(
         "SELECT
@@ -331,6 +427,12 @@ try {
     ]);
 
     $conversations = $stmt->fetchAll();
+
+    /*
+    |--------------------------------------------------------------------------
+    | LOAD SAVED CONTACTS
+    |--------------------------------------------------------------------------
+    */
 
     $stmt = $conn->prepare(
         "SELECT
@@ -377,7 +479,7 @@ try {
 
     error_log('Chat page error: ' . $e->getMessage());
 
-    if ($isAjaxMessages || $isAjaxSend) {
+    if ($isAjaxMessages || $isAjaxSend || $isAjaxMarkRead) {
         chatJsonResponse([
             'success' => false,
             'message' => 'Server error. Please try again.'
@@ -412,6 +514,13 @@ $lastMessageId = !empty($messages)
     box-sizing: border-box;
 }
 
+html,
+body {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
 body {
     font-family: Arial, Helvetica, sans-serif;
     background: #0b141a;
@@ -424,7 +533,9 @@ body {
     display: flex;
     width: 100%;
     height: 100vh;
+    min-height: 0;
     background: #111b21;
+    overflow: hidden;
 }
 
 /* SIDEBAR */
@@ -558,15 +669,20 @@ body {
 
 /* MAIN CHAT */
 .main-chat {
-    flex: 1;
+    flex: 1 1 0%;
     min-width: 0;
+    min-height: 0;
+    height: 100%;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
     background: #0b141a;
 }
 
 .chat-header {
     height: 65px;
+    min-height: 65px;
+    flex: 0 0 65px;
     background: #202c33;
     display: flex;
     align-items: center;
@@ -596,7 +712,10 @@ body {
 
 /* MESSAGES */
 .messages {
-    flex: 1;
+    flex: 1 1 0%;
+    min-height: 0;
+    min-width: 0;
+    overflow-x: hidden;
     overflow-y: auto;
     padding: 25px 7%;
     display: flex;
@@ -685,6 +804,29 @@ body {
     margin-top: 4px;
     color: #aebac1;
     font-size: 10px;
+}
+
+/* MESSAGE STATUS TICKS */
+.message-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: bold;
+    letter-spacing: -3px;
+    padding-right: 4px;
+    margin-left: 3px;
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.message-status.sent,
+.message-status.delivered {
+    color: #aebac1;
+}
+
+.message-status.read {
+    color: #53bdeb;
 }
 
 .edited-label {
@@ -836,13 +978,19 @@ body {
 
 /* COMPOSER */
 .composer {
-    min-height: 70px;
-    background: #202c33;
-    padding: 12px 20px;
     display: flex;
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    width: 100%;
+    min-height: 70px;
+    position: relative;
+    z-index: 50;
     align-items: center;
     gap: 10px;
-    position: relative;
+    background: #202c33;
+    padding: 12px 20px;
+    visibility: visible;
+    opacity: 1;
 }
 
 .composer-inner {
@@ -851,6 +999,7 @@ body {
 }
 
 .composer textarea {
+    display: block;
     width: 100%;
     resize: none;
     border: none;
@@ -958,6 +1107,7 @@ body {
     padding: 8px 15px;
     font-size: 12px;
     display: none;
+    flex: 0 0 auto;
 }
 
 .mobile-back {
@@ -1041,6 +1191,7 @@ body {
 /* FILE PREVIEW */
 .file-preview {
     display: none;
+    flex: 0 0 auto;
     align-items: center;
     gap: 12px;
     padding: 10px 14px;
@@ -1139,6 +1290,7 @@ body {
     align-items: center;
     gap: 8px;
     flex: 1;
+    min-width: 0;
     background: #2a3942;
     border-radius: 8px;
     padding: 7px;
@@ -1392,10 +1544,78 @@ body {
     background: #00a884;
     color: #fff;
 }
+
+/* EMBEDDED CHAT FIX */
+body.embedded-chat {
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    overflow: hidden !important;
+    background: #0b141a !important;
+}
+
+body.embedded-chat .app {
+    display: flex !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
+body.embedded-chat .sidebar,
+body.embedded-chat .mobile-back {
+    display: none !important;
+}
+
+body.embedded-chat .main-chat {
+    display: flex !important;
+    flex: 1 1 100% !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+}
+
+body.embedded-chat .main-chat > .chat-header {
+    display: flex !important;
+    flex: 0 0 65px !important;
+    height: 65px !important;
+}
+
+body.embedded-chat .main-chat > .messages {
+    display: flex !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+}
+
+body.embedded-chat .main-chat > #filePreview {
+    flex: 0 0 auto !important;
+}
+
+body.embedded-chat .main-chat > #recordingPreview {
+    flex: 0 0 auto !important;
+}
+
+body.embedded-chat .main-chat > #messageForm.composer {
+    display: flex !important;
+    flex: 0 0 auto !important;
+    flex-shrink: 0 !important;
+    width: 100% !important;
+    min-height: 70px !important;
+    position: relative !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    background: #202c33 !important;
+}
 </style>
 </head>
 
-<body>
+<body<?= $isEmbedded ? ' class="embedded-chat"' : '' ?>>
 
 <div class="app">
 
@@ -1602,7 +1822,13 @@ body {
                     $messageType = $message['message_type'] ?: 'text';
                     $messageId = (int) $message['id'];
                     $mediaUrl = 'media_view.php?id=' . $messageId;
+                    $messageStatus = $message['status'] ?? 'sent';
+
+                    if (!in_array($messageStatus, ['sent', 'delivered', 'read'], true)) {
+                        $messageStatus = 'sent';
+                    }
                     ?>
+
                     <div
                         class="message <?= $isSent ? 'sent' : 'received' ?>"
                         data-message-id="<?= $messageId ?>"
@@ -1617,6 +1843,13 @@ body {
                             <?php if (!$isDeleted && !empty($message['is_edited'])): ?>
                                 <span class="edited-label">edited</span>
                             <?php endif; ?>
+
+                            <?php if ($isSent && !$isDeleted): ?>
+                                <span class="message-status <?= chatEscape($messageStatus) ?>">
+                                    <?= $messageStatus === 'sent' ? '✓' : '✓✓' ?>
+                                </span>
+                            <?php endif; ?>
+
                             <span><?= chatEscape(date('h:i A', strtotime($message['created_at']))) ?></span>
                         </div>
                     </div>
@@ -1729,11 +1962,13 @@ body {
     </main>
 
 </div>
+
 <!-- FULLSCREEN IMAGE PREVIEW MODAL -->
 <div class="image-lightbox" id="imageLightbox" aria-hidden="true">
     <button type="button" class="image-lightbox-close" id="closeImageLightbox" aria-label="Close image">×</button>
     <img id="lightboxImage" src="" alt="Full size preview">
 </div>
+
 <script>
 window.WHATSAPP_CALL_CONFIG = {
     apiUrl: '../api/calls.php',
@@ -1854,6 +2089,84 @@ function createMessageContent(message) {
     }
 
     return escapeHTML((message.body || '').trim());
+}
+
+/*
+|--------------------------------------------------------------------------
+| MESSAGE STATUS HELPERS
+|--------------------------------------------------------------------------
+*/
+
+function getValidMessageStatus(status) {
+    return ['sent', 'delivered', 'read'].includes(status)
+        ? status
+        : 'sent';
+}
+
+function createStatusHTML(status) {
+    status = getValidMessageStatus(status);
+    const ticks = status === 'sent' ? '✓' : '✓✓';
+    return `<span class="message-status ${status}">${ticks}</span>`;
+}
+
+function updateMessageStatuses(statuses) {
+    if (!Array.isArray(statuses)) return;
+
+    statuses.forEach(function(item) {
+        const messageId = Number(item.id);
+        const element = document.querySelector(
+            '.message[data-message-id="' + messageId + '"]'
+        );
+
+        if (!element || element.dataset.isOwn !== '1') {
+            return;
+        }
+
+        if (element.dataset.isDeleted === '1') {
+            return;
+        }
+
+        const meta = element.querySelector('.message-meta');
+        if (!meta) return;
+
+        let statusElement = meta.querySelector('.message-status');
+        if (!statusElement) {
+            statusElement = document.createElement('span');
+            meta.appendChild(statusElement);
+        }
+
+        const status = getValidMessageStatus(item.status);
+        statusElement.className = 'message-status ' + status;
+        statusElement.textContent = status === 'sent' ? '✓' : '✓✓';
+    });
+}
+
+/*
+|--------------------------------------------------------------------------
+| MARK INCOMING MESSAGES AS READ
+|--------------------------------------------------------------------------
+*/
+
+async function markMessagesRead() {
+    if (document.visibilityState !== 'visible') {
+        return;
+    }
+
+    try {
+        await fetch(
+            'chat.php?chat_id=' + chatId + '&ajax=mark_read',
+            {
+                method: 'GET',
+                cache: 'no-store',
+                credentials: 'same-origin',
+                headers: {
+                    'X-Requested-With': 'XMLHttpRequest'
+                }
+            }
+        );
+    } catch (error) {
+        console.error('Read status error:', error);
+    }
 }
 
 chatMenuToggle.addEventListener('click', function(event) {
@@ -2023,7 +2336,13 @@ function addMessage(message) {
         ? '<span class="edited-label">edited</span>'
         : '';
 
-    messageElement.innerHTML = `<div class="message-body">${createMessageContent(message)}</div><div class="message-meta">${editedLabel}<span>${escapeHTML(message.time || '')}</span></div>`;
+    const statusHTML = isSent
+        ? createStatusHTML(message.status || 'sent')
+        : '';
+
+    messageElement.innerHTML =
+        `<div class="message-body">${createMessageContent(message)}</div>` +
+        `<div class="message-meta">${editedLabel}${statusHTML}<span>${escapeHTML(message.time || '')}</span></div>`;
 
     messagesArea.appendChild(messageElement);
 
@@ -2076,6 +2395,12 @@ messageForm.addEventListener('submit', async function(event) {
     }
 });
 
+/*
+|--------------------------------------------------------------------------
+| FETCH NEW MESSAGES AND UPDATE EXISTING TICKS
+|--------------------------------------------------------------------------
+*/
+
 async function fetchNewMessages() {
     try {
         const response = await fetch(
@@ -2089,11 +2414,22 @@ async function fetchNewMessages() {
         );
 
         const result = await parseJSONResponse(response);
+
         if (!response.ok || !result.success) return;
 
+        // Update ticks on messages already displayed.
+        updateMessageStatuses(result.own_statuses || []);
+
+        // Add newly received messages.
         result.messages.forEach(function(message) {
             addMessage(message);
         });
+
+        // Reading the conversation marks incoming messages as seen.
+        if (document.visibilityState === 'visible') {
+            markMessagesRead();
+        }
+
     } catch (error) {
         console.error('Message refresh error:', error);
     }
@@ -2349,7 +2685,8 @@ async function uploadMediaFile(file, type) {
             message_type: uploadedMessage.message_type || type,
             body: uploadedMessage.body || '',
             time: uploadedMessage.time || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            is_edited: false
+            is_edited: false,
+            status: uploadedMessage.status || 'sent'
         });
 
         clearFilePreview();
@@ -2555,7 +2892,8 @@ sendRecordingButton.addEventListener('click', async function() {
             message_type: uploadedMessage.message_type || 'voice',
             body: uploadedMessage.body || '',
             time: uploadedMessage.time || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            is_edited: false
+            is_edited: false,
+            status: uploadedMessage.status || 'sent'
         });
 
         clearRecordingPreview();
@@ -2590,9 +2928,28 @@ searchInput.addEventListener('input', function() {
     });
 });
 
+/*
+|--------------------------------------------------------------------------
+| INITIALIZE CHAT
+|--------------------------------------------------------------------------
+*/
+
 updateMenuOptions();
 messagesArea.scrollTop = messagesArea.scrollHeight;
+
+// Mark messages as read when this chat opens.
+markMessagesRead();
+
+// Refresh messages and delivery/read ticks.
 setInterval(fetchNewMessages, 2000);
+
+// Refresh immediately when user returns to this tab.
+document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState === 'visible') {
+        markMessagesRead();
+        fetchNewMessages();
+    }
+});
 
 // FULLSCREEN IMAGE PREVIEW ON CLICK
 const imageLightbox = document.getElementById('imageLightbox');
@@ -2629,6 +2986,7 @@ document.addEventListener('keydown', function(event) {
     }
 });
 </script>
+
 <script src="../assets/js/calls.js"></script>
 
 </body>
