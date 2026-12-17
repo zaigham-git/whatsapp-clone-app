@@ -5,23 +5,65 @@ $user = $_ENV['DB_USER'] ?? $_SERVER['DB_USER'] ?? getenv('DB_USER') ?: 'root';
 $pass = $_ENV['DB_PASS'] ?? $_SERVER['DB_PASS'] ?? getenv('DB_PASS') ?: '';
 $name = $_ENV['DB_NAME'] ?? $_SERVER['DB_NAME'] ?? getenv('DB_NAME') ?: 'whatsapp_clone';
 
-$conn = mysqli_init();
+try {
+    $dsn = "mysql:host=$host;port=$port;dbname=$name;charset=utf8mb4";
+    $options = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_EMULATE_PREPARES => false,
+    ];
 
-if ($host !== 'localhost' && $host !== '127.0.0.1') {
-    mysqli_ssl_set($conn, NULL, NULL, NULL, NULL, NULL);
-    $connected = @mysqli_real_connect($conn, $host, $user, $pass, $name, (int)$port, NULL, MYSQLI_CLIENT_SSL);
-} else {
-    $connected = @mysqli_real_connect($conn, $host, $user, $pass, $name, (int)$port);
+    // TiDB Cloud SSL ke liye
+    if ($host !== 'localhost' && $host !== '127.0.0.1') {
+        $options[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = false;
+        $options[PDO::MYSQL_ATTR_SSL_CA] = '';
+    }
+
+    $conn = new PDO($dsn, $user, $pass, $options);
+} catch (PDOException $e) {
+    die("Database connection failed (Host: $host): " . $e->getMessage());
 }
 
-if (!$connected) {
-    die("Database connection failed (Host: $host): " . mysqli_connect_error());
-}
-
+// Helper: Safe Redirect
 if (!function_exists('redirect')) {
     function redirect($url) {
+        if (!preg_match('/^https?:\/\//i', $url) && strpos($url, '/') !== 0) {
+            $url = '/' . ltrim($url, '/');
+        }
         header("Location: $url");
         exit();
     }
 }
-?>
+
+// Helper: HTML Escape (XSS protection)
+if (!function_exists('e')) {
+    function e($value) {
+        return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    }
+}
+
+// Helper: Generate CSRF Token
+if (!function_exists('csrf_token')) {
+    function csrf_token() {
+        if (session_status() === PHP_SESSION_NONE) {
+            session_start();
+        }
+        if (empty($_SESSION['csrf_token'])) {
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
+        return $_SESSION['csrf_token'];
+    }
+}
+
+// Helper: Verify CSRF Token
+if (!function_exists('verify_csrf')) {
+    function verify_csrf() {
+        if (session_status() === PHP_SESSION_NONE) {
+            session_start();
+        }
+        $token = $_POST['csrf_token'] ?? '';
+        if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $token)) {
+            die('Invalid CSRF token. Please refresh the page and try again.');
+        }
+    }
+}
