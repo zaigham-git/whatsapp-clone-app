@@ -119,7 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
                 if (!isset($allowedTypes[$mimeType]) || @getimagesize($tmpFile) === false) {
                     $error = 'Only JPG, PNG, and WEBP images are allowed.';
-                } } else {
+                }  else {
                     $rawData = file_get_contents($tmpFile);
                     if ($rawData === false) {
                         $error = 'Unable to read the selected profile photo.';
