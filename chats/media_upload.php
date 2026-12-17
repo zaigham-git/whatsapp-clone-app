@@ -1,4 +1,3 @@
-
 <?php
 
 require_once __DIR__ . '/../config/database.php';
@@ -14,7 +13,6 @@ function uploadResponse(array $data, int $status = 200): void
 }
 
 // LOGIN CHECK
-
 if (empty($_SESSION['user_id'])) {
     uploadResponse([
         'success' => false,
@@ -25,7 +23,6 @@ if (empty($_SESSION['user_id'])) {
 $currentUserId = (int) $_SESSION['user_id'];
 
 // POST ONLY
-
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     uploadResponse([
         'success' => false,
@@ -34,7 +31,6 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 }
 
 // CSRF SECURITY
-
 try {
     verify_csrf();
 } catch (Throwable $e) {
@@ -45,7 +41,6 @@ try {
 }
 
 // CHAT ID
-
 $chatId = (int) ($_POST['chat_id'] ?? 0);
 
 if ($chatId <= 0) {
@@ -56,7 +51,6 @@ if ($chatId <= 0) {
 }
 
 // VERIFY CHAT MEMBERSHIP
-
 $stmt = $conn->prepare(
     "SELECT COUNT(*)
      FROM chat_members
@@ -64,7 +58,6 @@ $stmt = $conn->prepare(
        AND user_id = ?
        AND left_at IS NULL"
 );
-
 $stmt->execute([$chatId, $currentUserId]);
 
 if (!(int) $stmt->fetchColumn()) {
@@ -75,11 +68,7 @@ if (!(int) $stmt->fetchColumn()) {
 }
 
 // CHECK FILE
-
-if (
-    !isset($_FILES['media_file']) ||
-    !is_array($_FILES['media_file'])
-) {
+if (!isset($_FILES['media_file']) || !is_array($_FILES['media_file'])) {
     uploadResponse([
         'success' => false,
         'message' => 'Please select a file.'
@@ -102,60 +91,22 @@ if (!is_uploaded_file($file['tmp_name'])) {
     ], 422);
 }
 
-// FILE CATEGORY
-
+// FILE CATEGORY & LIMITS (Vercel serverless payload friendly: 4 MB max)
 $category = $_POST['media_type'] ?? '';
-
-$limits = [
-    'image' => 10 * 1024 * 1024,
-    'video' => 50 * 1024 * 1024,
-    'document' => 20 * 1024 * 1024,
-    'voice' => 10 * 1024 * 1024
-];
-
-if (!isset($limits[$category])) {
-    uploadResponse([
-        'success' => false,
-        'message' => 'Invalid media category.'
-    ], 422);
-}
-
-// FILE SIZE
-
-if ($file['size'] <= 0 || $file['size'] > $limits[$category]) {
-    uploadResponse([
-        'success' => false,
-        'message' => 'File size exceeds the allowed limit.'
-    ], 422);
-}
-
-// VERIFY REAL MIME TYPE
-
-if (!class_exists('finfo')) {
-    uploadResponse([
-        'success' => false,
-        'message' => 'File verification is unavailable on this server.'
-    ], 500);
-}
-
-$finfo = new finfo(FILEINFO_MIME_TYPE);
-$mimeType = $finfo->file($file['tmp_name']);
+$maxSize = 4 * 1024 * 1024; // 4 MB
 
 $allowedTypes = [
-
     'image' => [
         'image/jpeg' => 'jpg',
         'image/png' => 'png',
         'image/gif' => 'gif',
         'image/webp' => 'webp'
     ],
-
     'video' => [
         'video/mp4' => 'mp4',
         'video/webm' => 'webm',
         'video/quicktime' => 'mov'
     ],
-
     'document' => [
         'application/pdf' => 'pdf',
         'application/msword' => 'doc',
@@ -167,7 +118,6 @@ $allowedTypes = [
         'text/plain' => 'txt',
         'text/csv' => 'csv'
     ],
-
     'voice' => [
         'audio/webm' => 'webm',
         'video/webm' => 'webm',
@@ -179,76 +129,62 @@ $allowedTypes = [
         'audio/x-wav' => 'wav',
         'audio/aac' => 'aac'
     ]
-
 ];
+
+if (!isset($allowedTypes[$category])) {
+    uploadResponse([
+        'success' => false,
+        'message' => 'Invalid media category.'
+    ], 422);
+}
+
+if ($file['size'] <= 0 || $file['size'] > $maxSize) {
+    uploadResponse([
+        'success' => false,
+        'message' => 'File size must be under 4 MB on Vercel.'
+    ], 422);
+}
+
+// VERIFY MIME TYPE (with fallback if finfo is missing)
+if (class_exists('finfo')) {
+    $finfo = new finfo(FILEINFO_MIME_TYPE);
+    $mimeType = $finfo->file($file['tmp_name']);
+} elseif (function_exists('mime_content_type')) {
+    $mimeType = mime_content_type($file['tmp_name']);
+} else {
+    $mimeType = $file['type'] ?? '';
+}
 
 if (!isset($allowedTypes[$category][$mimeType])) {
     uploadResponse([
         'success' => false,
-        'message' => 'This file type is not supported.'
+        'message' => 'This file type is not supported: ' . $mimeType
     ], 422);
 }
 
-$extension = $allowedTypes[$category][$mimeType];
-
-// CREATE STORAGE DIRECTORY
-
-$folderNames = [
-    'image' => 'images',
-    'video' => 'videos',
-    'document' => 'documents',
-    'voice' => 'voice'
-];
-
-$folderName = $folderNames[$category];
-
-$uploadDirectory = __DIR__ .
-    '/../uploads/chat_media/' .
-    $folderName . '/';
-
-if (
-    !is_dir($uploadDirectory) &&
-    !mkdir($uploadDirectory, 0755, true)
-) {
-    uploadResponse([
-        'success' => false,
-        'message' => 'Unable to create upload directory.'
-    ], 500);
-}
-
-// GENERATE SAFE UNIQUE FILE NAME
-
-$fileName = bin2hex(random_bytes(24)) . '.' . $extension;
-
-$destination = $uploadDirectory . $fileName;
-
-$relativePath = 'uploads/chat_media/' .
-    $folderName . '/' . $fileName;
-
-// MOVE FILE AND SAVE MESSAGE
-
+// ENCODE AS BASE64 DATA URL & SAVE TO DATABASE
 try {
-
-    if (!move_uploaded_file($file['tmp_name'], $destination)) {
+    $rawData = file_get_contents($file['tmp_name']);
+    if ($rawData === false) {
         uploadResponse([
             'success' => false,
-            'message' => 'Unable to save uploaded file.'
+            'message' => 'Unable to read uploaded file.'
         ], 500);
     }
+
+    $dataUrl = 'data:' . $mimeType . ';base64,' . base64_encode($rawData);
 
     $conn->beginTransaction();
 
     $stmt = $conn->prepare(
-        "INSERT INTO messages
-            (chat_id, sender_id, message_type, message_body)
+        "INSERT INTO messages (chat_id, sender_id, message_type, message_body)
          VALUES (?, ?, ?, ?)"
     );
-
     $stmt->execute([
         $chatId,
         $currentUserId,
         $category,
-        $relativePath
+        $dataUrl
     ]);
 
     $messageId = (int) $conn->lastInsertId();
@@ -258,17 +194,12 @@ try {
          SET updated_at = CURRENT_TIMESTAMP
          WHERE id = ?"
     );
-
     $stmt->execute([$chatId]);
 
     $stmt = $conn->prepare(
-        "SELECT created_at
-         FROM messages
-         WHERE id = ?"
+        "SELECT created_at FROM messages WHERE id = ?"
     );
-
     $stmt->execute([$messageId]);
-
     $createdAt = $stmt->fetchColumn();
 
     $conn->commit();
@@ -279,7 +210,7 @@ try {
             'id' => $messageId,
             'sender_id' => $currentUserId,
             'message_type' => $category,
-            'body' => $relativePath,
+            'body' => $dataUrl,
             'file_name' => basename($file['name']),
             'mime_type' => $mimeType,
             'time' => date('h:i A', strtotime($createdAt))
@@ -287,19 +218,14 @@ try {
     ]);
 
 } catch (Throwable $e) {
-
     if ($conn->inTransaction()) {
         $conn->rollBack();
-    }
-
-    if (is_file($destination)) {
-        unlink($destination);
     }
 
     error_log('Media upload error: ' . $e->getMessage());
 
     uploadResponse([
         'success' => false,
-        'message' => 'Unable to upload media. Please try again.'
+        'message' => 'Unable to upload media: ' . $e->getMessage()
     ], 500);
 }
