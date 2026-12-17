@@ -17,4 +17,11 @@ if ($host !== 'localhost' && $host !== '127.0.0.1') {
 if (!$connected) {
     die("Database connection failed (Host: $host): " . mysqli_connect_error());
 }
+
+if (!function_exists('redirect')) {
+    function redirect($url) {
+        header("Location: $url");
+        exit();
+    }
+}
 ?>
