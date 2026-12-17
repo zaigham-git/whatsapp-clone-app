@@ -1,4 +1,5 @@
 <?php
+ob_start();
 // Request URL se path nikal lein (e.g., /auth/login.php ya /)
 $uri = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $uri = ltrim($uri, '/');
