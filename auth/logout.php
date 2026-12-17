@@ -34,4 +34,4 @@ if (ini_get('session.use_cookies')) {
 session_destroy();
 
 // Return to login page.
-redirect('login.php');
+redirect('/auth/login.php');
