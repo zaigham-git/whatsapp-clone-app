@@ -287,6 +287,18 @@ try {
     );
     $conversationStmt->execute([$userId, $userId, $userId]);
     $conversations = $conversationStmt->fetchAll();
+    // Jin saved contacts ke sath abhi chat nahi hui, unhein bhi CHATS list mein shamil karein
+$existingUserIds = [];
+foreach ($conversations as $conv) {
+    $existingUserIds[(int) $conv['other_user_id']] = true;
+}
+
+$unsentContacts = [];
+foreach ($contacts as $ct) {
+    if (!isset($existingUserIds[(int) $ct['user_id']])) {
+        $unsentContacts[] = $ct;
+    }
+}
     $chatIdByUser = [];
 foreach ($conversations as $conv) {
     $chatIdByUser[(int) $conv['other_user_id']] = (int) $conv['chat_id'];
@@ -661,10 +673,10 @@ body { overflow:hidden; background:#0b141a; }
             <input type="text" id="searchContact" placeholder="Search chats and contacts...">
         </div>
 
-        <div class="home-chat-heading">CHATS (<?= count($conversations) ?>)</div>
+        <div class="home-chat-heading">CHATS (<?= count($conversations) + count($unsentContacts) ?>)</div>
         <div class="home-chat-list" id="homeChatList">
-            <?php if (empty($conversations)): ?>
-                <div class="empty" style="padding:16px;color:#8696a0;">No chats yet. Open a contact below to start a conversation.</div>
+            <?php if (empty($conversations) && empty($unsentContacts)): ?>
+                <div class="empty" style="padding:16px;color:#8696a0;">No chats yet. Add a contact from Settings to start a conversation.</div>
             <?php else: ?>
                 <?php foreach ($conversations as $conversation): ?>
                     <?php
@@ -686,6 +698,69 @@ body { overflow:hidden; background:#0b141a; }
                             <?php else: ?>
                                 <?= e(strtoupper(substr($conversationName, 0, 1))) ?>
                             <?php endif; ?>
+                        </span>
+                        <span class="home-chat-details">
+                            <span class="home-chat-name"><?= e($conversationName) ?></span>
+                            <span class="home-chat-preview"><?= e($conversationPreview ?: 'No messages yet') ?></span>
+                        </span>
+                    </button>
+                <?php endforeach; ?>
+
+                <?php foreach ($unsentContacts as $contact): ?>
+                    <?php
+                    $cName = !empty($contact['contact_name'])
+                        ? $contact['contact_name']
+                        : (!empty($contact['display_name']) ? $contact['display_name'] : $contact['phone_number']);
+                    $cPic = $contact['profile_picture'] ?? '';
+                    ?>
+                    <form method="POST" action="chats/open_chat.php" class="open-chat-form" style="margin:0;">
+                        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+                        <input type="hidden" name="contact_user_id" value="<?= (int) $contact['user_id'] ?>">
+                        <button type="submit" class="home-chat-row"
+                            data-name="<?= e(strtolower($cName)) ?>"
+                            data-phone="<?= e($contact['phone_number']) ?>">
+                            <span class="home-chat-avatar">
+                                <?php if ($cPic): ?>
+                                    <img src="<?= e($cPic) ?>" alt="">
+                                <?php else: ?>
+                                    <?= e(strtoupper(substr($cName, 0, 1))) ?>
+                                <?php endif; ?>
+                            </span>
+                            <span class="home-chat-details">
+                                <span class="home-chat-name"><?= e($cName) ?></span>
+                                <span class="home-chat-preview"><?= e($contact['phone_number']) ?></span>
+                            </span>
+                        </button>
+                    </form>
+                <?php endforeach; ?>
+            <?php endif; ?>
+        </div>
+    <?php
+    $cName = !empty($contact['contact_name'])
+        ? $contact['contact_name']
+        : (!empty($contact['display_name']) ? $contact['display_name'] : $contact['phone_number']);
+    $cPic = $contact['profile_picture'] ?? '';
+    ?>
+    <form method="POST" action="chats/open_chat.php" class="open-chat-form" style="margin:0;">
+        <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
+        <input type="hidden" name="contact_user_id" value="<?= (int) $contact['user_id'] ?>">
+        <button type="submit" class="home-chat-row"
+            data-name="<?= e(strtolower($cName)) ?>"
+            data-phone="<?= e($contact['phone_number']) ?>">
+            <span class="home-chat-avatar">
+                <?php if ($cPic): ?>
+                    <img src="<?= e($cPic) ?>" alt="">
+                <?php else: ?>
+                    <?= e(strtoupper(substr($cName, 0, 1))) ?>
+                <?php endif; ?>
+            </span>
+            <span class="home-chat-details">
+                <span class="home-chat-name"><?= e($cName) ?></span>
+                <span class="home-chat-preview"><?= e($contact['phone_number']) ?></span>
+            </span>
+        </button>
+    </form>
+<?php endforeach; ?>?>
                         </span>
                         <span class="home-chat-details">
                             <span class="home-chat-name"><?= e($conversationName) ?></span>
