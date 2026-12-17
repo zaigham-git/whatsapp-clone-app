@@ -71,3 +71,53 @@ if (!function_exists('verify_csrf')) {
         }
     }
 }
+// Helper: Login user (Vercel Serverless Safe - Cookie + Session)
+if (!function_exists('set_auth_user')) {
+    function set_auth_user($user_id, $phone) {
+        $_SESSION['user_id'] = (int) $user_id;
+        $_SESSION['phone'] = $phone;
+
+        $payload = base64_encode(json_encode([
+            'user_id' => (int) $user_id,
+            'phone' => $phone,
+            'exp' => time() + (86400 * 7) // 7 days
+        ]));
+        $secret = $_ENV['APP_SECRET'] ?? 'wa_clone_secret_key_change_me';
+        $sig = hash_hmac('sha256', $payload, $secret);
+        $token = $payload . '.' . $sig;
+
+        setcookie('auth_token', $token, [
+            'expires' => time() + (86400 * 7),
+            'path' => '/',
+            'secure' => isset($_SERVER['HTTPS']),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+    }
+}
+
+// Helper: Restore login from Cookie into $_SESSION
+if (!function_exists('restore_auth_session')) {
+    function restore_auth_session() {
+        if (empty($_SESSION['user_id']) && !empty($_COOKIE['auth_token'])) {
+            $parts = explode('.', $_COOKIE['auth_token']);
+            if (count($parts) === 2) {
+                [$payload, $sig] = $parts;
+                $secret = $_ENV['APP_SECRET'] ?? 'wa_clone_secret_key_change_me';
+                if (hash_equals(hash_hmac('sha256', $payload, $secret), $sig)) {
+                    $data = json_decode(base64_decode($payload), true);
+                    if ($data && !empty($data['user_id']) && ($data['exp'] ?? 0) > time()) {
+                        $_SESSION['user_id'] = (int) $data['user_id'];
+                        $_SESSION['phone'] = $data['phone'] ?? '';
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Har request par login restore karne ki koshish karein
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+restore_auth_session();
