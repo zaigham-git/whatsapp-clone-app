@@ -291,6 +291,10 @@ try {
     );
     $conversationStmt->execute([$userId, $userId, $userId]);
     $conversations = $conversationStmt->fetchAll();
+    $chatIdByUser = [];
+foreach ($conversations as $conv) {
+    $chatIdByUser[(int) $conv['other_user_id']] = (int) $conv['chat_id'];
+}
 } catch (PDOException $e) {
     error_log($e->getMessage());
     exit('Unable to load contacts.');
@@ -716,7 +720,9 @@ body { overflow:hidden; background:#0b141a; }
                     <div class="chat-item"
                         data-name="<?= e(strtolower($name)) ?>"
                         data-phone="<?= e($contact['phone_number']) ?>">
-                        <form method="POST" action="chats/open_chat.php" class="open-chat-form">
+                        <?php $existingChatId = $chatIdByUser[(int) $contact['user_id']] ?? 0; ?>
+<form method="POST" action="chats/open_chat.php" class="open-chat-form"
+      data-chat-id="<?= $existingChatId ?>">
                             <input type="hidden" name="csrf_token" value="<?= e(csrf_token()) ?>">
                             <input type="hidden" name="contact_user_id" value="<?= (int) $contact['user_id'] ?>">
                             <button type="submit" class="open-chat-btn">
@@ -885,6 +891,22 @@ document.querySelectorAll('.home-chat-row').forEach(function(row) {
         document.querySelectorAll('.home-chat-row').forEach(function(item) {
             item.classList.remove('active');
         });
+        // Saved contact par click karne se bhi right panel (embed=1) mein chat khulegi
+document.querySelectorAll('.open-chat-form').forEach(function(form) {
+    form.addEventListener('submit', function(event) {
+        const chatId = Number(this.dataset.chatId || 0);
+        if (chatId > 0 && activeChatFrame) {
+            event.preventDefault();
+            document.querySelectorAll('.home-chat-row').forEach(function(item) {
+                item.classList.toggle('active', Number(item.dataset.chatId) === chatId);
+            });
+            activeChatFrame.src = 'chats/chat.php?chat_id=' + encodeURIComponent(chatId) + '&embed=1';
+            activeChatFrame.style.display = 'block';
+            if (chatWelcome) chatWelcome.style.display = 'none';
+            window.showSection('chats');
+        }
+    });
+});
         this.classList.add('active');
         activeChatFrame.src = 'chats/chat.php?chat_id=' + encodeURIComponent(chatId) + '&embed=1';
         activeChatFrame.style.display = 'block';
