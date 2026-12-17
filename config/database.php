@@ -43,26 +43,31 @@ if (!function_exists('e')) {
 }
 
 // Helper: Generate CSRF Token
+// Helper: Generate CSRF Token (Vercel Serverless Safe - uses Cookie + Session)
 if (!function_exists('csrf_token')) {
     function csrf_token() {
-        if (session_status() === PHP_SESSION_NONE) {
-            session_start();
+        if (empty($_COOKIE['csrf_token'])) {
+            $token = bin2hex(random_bytes(32));
+            setcookie('csrf_token', $token, [
+                'expires' => time() + 3600,
+                'path' => '/',
+                'secure' => isset($_SERVER['HTTPS']),
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+            $_COOKIE['csrf_token'] = $token;
         }
-        if (empty($_SESSION['csrf_token'])) {
-            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
-        }
-        return $_SESSION['csrf_token'];
+        return $_COOKIE['csrf_token'];
     }
 }
 
 // Helper: Verify CSRF Token
 if (!function_exists('verify_csrf')) {
     function verify_csrf() {
-        if (session_status() === PHP_SESSION_NONE) {
-            session_start();
-        }
-        $token = $_POST['csrf_token'] ?? '';
-        if (empty($_SESSION['csrf_token']) || !hash_equals($_SESSION['csrf_token'], $token)) {
+        $postToken = $_POST['csrf_token'] ?? '';
+        $cookieToken = $_COOKIE['csrf_token'] ?? '';
+
+        if (empty($postToken) || empty($cookieToken) || !hash_equals($cookieToken, $postToken)) {
             die('Invalid CSRF token. Please refresh the page and try again.');
         }
     }
